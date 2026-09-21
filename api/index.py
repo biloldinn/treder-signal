@@ -9,7 +9,7 @@ import db
 from bot import router
 
 # Token in code or env
-BOT_TOKEN_ENV = os.getenv("BOT_TOKEN", "8978385446:AAFA8yY_bbnehKBJDEDav_a1ctb2GBPZvpI")
+BOT_TOKEN_ENV = os.getenv("BOT_TOKEN", "8978385446:AAGoIkBZWaf-O9vW6S4kSxjfku_22kZMHEA")
 WEBHOOK_URL = "https://treder-signal.vercel.app/api/webhook"
 
 bot = Bot(token=BOT_TOKEN_ENV, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
