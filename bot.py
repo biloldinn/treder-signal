@@ -88,7 +88,11 @@ async def send_ad(bot: Bot, user, chat):
     txt = ad["text"].replace("{name}", mention).replace("{channel}", f"<b>{chat.title}</b>")
     btn_text = ad["button_text"] or "🎁 Bonusni olish"
     caption = f"🎉 {mention}, tabriklaymiz!\n\n{txt}"
-    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=btn_text, url=ad["link"])]])
+    
+    keyboard = [[InlineKeyboardButton(text=btn_text, url=ad["link"])]]
+    if ad.get("button2_text") and ad.get("link2"):
+        keyboard.append([InlineKeyboardButton(text=ad["button2_text"], url=ad["link2"])])
+    kb = InlineKeyboardMarkup(inline_keyboard=keyboard)
 
     # Faqat lichkaga yuborish (Kanalga tashlamaydi)
     try:
@@ -233,7 +237,11 @@ async def cb_preview(cb: CallbackQuery, bot: Bot):
     mention = f'<a href="tg://user?id={cb.from_user.id}">{cb.from_user.full_name}</a>'
     txt = ad["text"].replace("{name}", mention).replace("{channel}", f"<b>{ch['title']}</b>")
     caption = f"🎉 {mention}, tabriklaymiz!\n\n{txt}"
-    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=ad["button_text"], url=ad["link"])]])
+    
+    keyboard = [[InlineKeyboardButton(text=ad["button_text"], url=ad["link"])]]
+    if ad.get("button2_text") and ad.get("link2"):
+        keyboard.append([InlineKeyboardButton(text=ad["button2_text"], url=ad["link2"])])
+    kb = InlineKeyboardMarkup(inline_keyboard=keyboard)
 
     await cb.answer()
     if ad["photo_id"]: await bot.send_photo(cb.from_user.id, ad["photo_id"], caption=caption, parse_mode=ParseMode.HTML, reply_markup=kb)
@@ -300,7 +308,7 @@ async def cb_confirm(cb: CallbackQuery, bot: Bot):
     ch_id = int(cb.data.split("_", 1)[1])
     st = await db.db_get_state(cb.from_user.id)
     if not st or st.get("step") != "waiting_confirm": return await cb.answer("Vaqt tugadi", show_alert=True)
-    await db.db_set_ad(ch_id, st["text"], st["link"], st["button_text"], st.get("photo_id"))
+    await db.db_set_ad(ch_id, st["text"], st["link"], st["button_text"], st.get("photo_id"), st.get("button2_text"), st.get("link2"))
     await db.db_clear_state(cb.from_user.id)
     await bot.send_message(cb.from_user.id, "✅ Reklama saqlandi!", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⚙️ Boshqaruv", callback_data=f"manage_{ch_id}")], [InlineKeyboardButton(text="🏠 Bosh menyu", callback_data="back")]]))
     await cb.answer()
@@ -311,6 +319,42 @@ async def cb_cancel(cb: CallbackQuery):
     await db.db_clear_state(cb.from_user.id)
     cb.data = f"manage_{ch_id}"
     await cb_manage_channel(cb)
+
+async def show_preview_and_confirm(msg_or_cb, bot: Bot, st: dict):
+    ch_id = st["channel_id"]
+    ch = await db.db_get_channel(ch_id)
+    title = ch["title"] if ch else str(ch_id)
+    uid = msg_or_cb.from_user.id
+    fname = msg_or_cb.from_user.full_name
+    
+    mention = f'<a href="tg://user?id={uid}">{fname}</a>'
+    txt = st["text"].replace("{name}", mention).replace("{channel}", f"<b>{title}</b>")
+    caption = f"🎉 {mention}, tabriklaymiz!\n\n{txt}"
+    
+    keyboard = [[InlineKeyboardButton(text=st["button_text"], url=st["link"])]]
+    if st.get("button2_text") and st.get("link2"):
+        keyboard.append([InlineKeyboardButton(text=st["button2_text"], url=st["link2"])])
+    kb = InlineKeyboardMarkup(inline_keyboard=keyboard)
+    
+    if hasattr(msg_or_cb, "message"): # CallbackQuery
+        reply_func = msg_or_cb.message.answer
+        if st.get("photo_id"): await msg_or_cb.message.answer_photo(st["photo_id"], caption=caption, reply_markup=kb)
+        else: await msg_or_cb.message.answer(caption, reply_markup=kb)
+        await msg_or_cb.message.answer("Tasdiqlaysizmi?", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"confirm_{ch_id}"), InlineKeyboardButton(text="❌ Bekor qilish", callback_data=f"cancel_{ch_id}")]]))
+        await msg_or_cb.answer()
+    else: # Message
+        if st.get("photo_id"): await msg_or_cb.answer_photo(st["photo_id"], caption=caption, reply_markup=kb)
+        else: await msg_or_cb.answer(caption, reply_markup=kb)
+        await msg_or_cb.answer("Tasdiqlaysizmi?", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"confirm_{ch_id}"), InlineKeyboardButton(text="❌ Bekor qilish", callback_data=f"cancel_{ch_id}")]]))
+
+@router.callback_query(F.data.startswith("skipbtn2_"))
+async def cb_skipbtn2(cb: CallbackQuery, bot: Bot):
+    ch_id = int(cb.data.split("_", 1)[1])
+    st = await db.db_get_state(cb.from_user.id)
+    if not st or st.get("step") != "wait_button2_text": return await cb.answer("Eskirgan so'rov", show_alert=True)
+    await db.db_set_state(cb.from_user.id, "waiting_confirm", ch_id, st.get("photo_id"), st.get("text"), st.get("button_text"), st.get("link"))
+    st = await db.db_get_state(cb.from_user.id)
+    await show_preview_and_confirm(cb, bot, st)
 
 @router.message(F.photo | (F.text & ~F.text.startswith("/")))
 async def handle_input(msg: Message, bot: Bot):
@@ -336,19 +380,23 @@ async def handle_input(msg: Message, bot: Bot):
     if step == "wait_link":
         if not msg.text.startswith("http"): return await msg.answer("Link https:// bilan boshlanishi kerak!")
         link = msg.text.strip()
-        await db.db_set_state(msg.from_user.id, "waiting_confirm", st["channel_id"], st.get("photo_id"), st.get("text"), st.get("button_text"), link)
+        await db.db_set_state(msg.from_user.id, "wait_button2_text", st["channel_id"], st.get("photo_id"), st.get("text"), st.get("button_text"), link)
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⏭ O'tkazib yuborish (Faqat 1 ta tugma)", callback_data=f"skipbtn2_{st['channel_id']}")]])
+        await msg.answer("4️⃣ Agar yana bir qo'shimcha tugma (masalan: Video darslik) qo'shmoqchi bo'lsangiz, uning nomini yozing.\nYo'qsa 'O'tkazib yuborish'ni bosing:", reply_markup=kb)
+        return
+
+    if step == "wait_button2_text":
+        button2_text = msg.text.strip()
+        await db.db_set_state(msg.from_user.id, "wait_link2", st["channel_id"], st.get("photo_id"), st.get("text"), st.get("button_text"), st.get("link"), button2_text)
+        await msg.answer("5️⃣ Ikkinchi tugma ssilkasini yuboring (Masalan: https://t.me/...)")
+        return
+
+    if step == "wait_link2":
+        if not msg.text.startswith("http"): return await msg.answer("Link https:// bilan boshlanishi kerak!")
+        link2 = msg.text.strip()
+        await db.db_set_state(msg.from_user.id, "waiting_confirm", st["channel_id"], st.get("photo_id"), st.get("text"), st.get("button_text"), st.get("link"), st.get("button2_text"), link2)
         st = await db.db_get_state(msg.from_user.id)
-        ch_id = st["channel_id"]
-        ch = await db.db_get_channel(ch_id)
-        title = ch["title"] if ch else str(ch_id)
-        mention = f'<a href="tg://user?id={msg.from_user.id}">{msg.from_user.full_name}</a>'
-        txt = st["text"].replace("{name}", mention).replace("{channel}", f"<b>{title}</b>")
-        caption = f"🎉 {mention}, tabriklaymiz!\n\n{txt}"
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=st["button_text"], url=st["link"])]])
-        
-        if st.get("photo_id"): await msg.answer_photo(st["photo_id"], caption=caption, reply_markup=kb)
-        else: await msg.answer(caption, reply_markup=kb)
-        await msg.answer("Tasdiqlaysizmi?", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Tasdiqlash", callback_data=f"confirm_{ch_id}"), InlineKeyboardButton(text="❌ Bekor qilish", callback_data=f"cancel_{ch_id}")]]))
+        await show_preview_and_confirm(msg, bot, st)
         return
 
     if step == "broadcast":

@@ -42,6 +42,9 @@ async def db_init():
             await conn.execute("ALTER TABLE states ADD COLUMN link TEXT")
         except Exception:
             pass
+        for table, col in [("ads", "button2_text"), ("ads", "link2"), ("states", "button2_text"), ("states", "link2")]:
+            try: await conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
+            except Exception: pass
         await conn.execute('''CREATE TABLE IF NOT EXISTS ads (
             channel_id BIGINT PRIMARY KEY, photo_id TEXT, text TEXT, button_text TEXT, link TEXT, is_active INTEGER)''')
         await conn.execute('''CREATE TABLE IF NOT EXISTS stats (
@@ -83,15 +86,16 @@ async def db_get_channel(ch_id):
 async def db_del_channel(ch_id):
     await execute("DELETE FROM channels WHERE channel_id=$1", ch_id)
 
-async def db_set_ad(ch_id, text, link, btn_text, photo_id):
-    await execute("""INSERT INTO ads (channel_id,text,link,button_text,photo_id,is_active,created_at)
-        VALUES ($1,$2,$3,$4,$5,1,$6) ON CONFLICT(channel_id) DO UPDATE SET
+async def db_set_ad(ch_id, text, link, btn_text, photo_id, btn2_text=None, link2=None):
+    await execute("""INSERT INTO ads (channel_id,text,link,button_text,photo_id,is_active,created_at,button2_text,link2)
+        VALUES ($1,$2,$3,$4,$5,1,$6,$7,$8) ON CONFLICT(channel_id) DO UPDATE SET
         text=EXCLUDED.text, link=EXCLUDED.link, button_text=EXCLUDED.button_text,
-        photo_id=EXCLUDED.photo_id, is_active=1, created_at=EXCLUDED.created_at""",
-                  ch_id, text, link, btn_text, photo_id, datetime.now().isoformat())
+        photo_id=EXCLUDED.photo_id, is_active=1, created_at=EXCLUDED.created_at,
+        button2_text=EXCLUDED.button2_text, link2=EXCLUDED.link2""",
+                  ch_id, text, link, btn_text, photo_id, datetime.now().isoformat(), btn2_text, link2)
 
 async def db_get_ad(ch_id):
-    r = await fetchrow("SELECT text,link,button_text,photo_id,is_active FROM ads WHERE channel_id=$1", ch_id)
+    r = await fetchrow("SELECT text,link,button_text,photo_id,is_active,button2_text,link2 FROM ads WHERE channel_id=$1", ch_id)
     return dict(r) if r else None
 
 async def db_toggle_ad(ch_id, active):
@@ -119,13 +123,13 @@ async def db_get_state(user_id):
     res = await fetchrow("SELECT * FROM states WHERE user_id=$1", user_id)
     return dict(res) if res else None
 
-async def db_set_state(user_id, step, channel_id, photo_id=None, text=None, button_text=None, link=None):
+async def db_set_state(user_id, step, channel_id, photo_id=None, text=None, button_text=None, link=None, button2_text=None, link2=None):
     await execute("""
-        INSERT INTO states (user_id, step, channel_id, photo_id, text, button_text, link) 
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        INSERT INTO states (user_id, step, channel_id, photo_id, text, button_text, link, button2_text, link2) 
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         ON CONFLICT (user_id) DO UPDATE SET 
-        step=$2, channel_id=$3, photo_id=COALESCE($4, states.photo_id), text=COALESCE($5, states.text), button_text=COALESCE($6, states.button_text), link=COALESCE($7, states.link)
-    """, user_id, step, channel_id, photo_id, text, button_text, link)
+        step=$2, channel_id=$3, photo_id=COALESCE($4, states.photo_id), text=COALESCE($5, states.text), button_text=COALESCE($6, states.button_text), link=COALESCE($7, states.link), button2_text=COALESCE($8, states.button2_text), link2=COALESCE($9, states.link2)
+    """, user_id, step, channel_id, photo_id, text, button_text, link, button2_text, link2)
 
 async def db_clear_state(user_id):
     await execute("DELETE FROM states WHERE user_id=$1", user_id)
