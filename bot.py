@@ -299,9 +299,86 @@ async def cb_super(cb: CallbackQuery):
 @router.callback_query(F.data == "broadcast")
 async def cb_broadcast(cb: CallbackQuery):
     if not is_super(cb.from_user.id): return await cb.answer("⛔", show_alert=True)
-    await db.db_set_state(cb.from_user.id, "broadcast", 0)
-    await cb.message.edit_text("✍️ Xabar kiriting:", reply_markup=back_kb())
+    await db.db_set_state(cb.from_user.id, "bc_wait_content", 0)
+    await cb.message.edit_text(
+        "📣 <b>Hammaga xabar yuborish</b>\n\n"
+        "1️⃣ Xabar matnini yozing yoki rasm+caption yuboring:",
+        reply_markup=back_kb()
+    )
     await cb.answer()
+
+@router.callback_query(F.data == "bc_skip_btn")
+async def cb_bc_skip_btn(cb: CallbackQuery, bot: Bot):
+    st = await db.db_get_state(cb.from_user.id)
+    if not st or st.get("step") != "bc_wait_btn_text": return await cb.answer("Eskirgan", show_alert=True)
+    await db.db_set_state(cb.from_user.id, "bc_preview", 0, st.get("photo_id"), st.get("text"))
+    st = await db.db_get_state(cb.from_user.id)
+    await show_bc_preview(cb, bot, st)
+
+@router.callback_query(F.data == "bc_confirm_send")
+async def cb_bc_confirm(cb: CallbackQuery, bot: Bot):
+    st = await db.db_get_state(cb.from_user.id)
+    if not st or st.get("step") != "bc_preview": return await cb.answer("Eskirgan", show_alert=True)
+    await db.db_clear_state(cb.from_user.id)
+    
+    users = await db.db_all_users()
+    sent = 0
+    text = st.get("text", "")
+    photo_id = st.get("photo_id")
+    btn_text = st.get("button_text")
+    link = st.get("link")
+    
+    kb = None
+    if btn_text and link:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=btn_text, url=link)]])
+    
+    for uid in users:
+        try:
+            if photo_id:
+                await bot.send_photo(uid, photo_id, caption=text, parse_mode=ParseMode.HTML, reply_markup=kb)
+            else:
+                await bot.send_message(uid, text, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=False)
+            sent += 1
+        except: pass
+        await asyncio.sleep(0.05)
+    
+    await cb.message.edit_text(
+        f"✅ <b>Yuborildi!</b>\n\n📨 Jami: <b>{sent}</b> / {len(users)} ta foydalanuvchiga",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🏠 Bosh menyu", callback_data="back")]])
+    )
+    await cb.answer()
+
+@router.callback_query(F.data == "bc_cancel")
+async def cb_bc_cancel(cb: CallbackQuery):
+    await db.db_clear_state(cb.from_user.id)
+    await cb.message.edit_text("❌ <b>Bekor qilindi.</b>", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🏠 Bosh menyu", callback_data="back")]]))
+    await cb.answer()
+
+async def show_bc_preview(msg_or_cb, bot: Bot, st: dict):
+    text = st.get("text", "")
+    photo_id = st.get("photo_id")
+    btn_text = st.get("button_text")
+    link = st.get("link")
+    
+    preview_kb = None
+    if btn_text and link:
+        preview_kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=btn_text, url=link)]])
+    
+    confirm_kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Tasdiqlash va yuborish", callback_data="bc_confirm_send")],
+        [InlineKeyboardButton(text="❌ Bekor qilish", callback_data="bc_cancel")]
+    ])
+    
+    is_cb = hasattr(msg_or_cb, "message")
+    reply = msg_or_cb.message if is_cb else msg_or_cb
+    
+    await reply.answer("👁 <b>Xabar ko'rinishi:</b>")
+    if photo_id:
+        await reply.answer_photo(photo_id, caption=text, parse_mode=ParseMode.HTML, reply_markup=preview_kb)
+    else:
+        await reply.answer(text, parse_mode=ParseMode.HTML, reply_markup=preview_kb, disable_web_page_preview=False)
+    await reply.answer("Tasdiqlaysizmi? Barcha foydalanuvchilarga yuboriladi.", reply_markup=confirm_kb)
+    if is_cb: await msg_or_cb.answer()
 
 @router.callback_query(F.data.startswith("confirm_"))
 async def cb_confirm(cb: CallbackQuery, bot: Bot):
@@ -399,13 +476,29 @@ async def handle_input(msg: Message, bot: Bot):
         await show_preview_and_confirm(msg, bot, st)
         return
 
-    if step == "broadcast":
-        if not is_super(msg.from_user.id) or not msg.text: return
-        users = await db.db_all_users()
-        sent = 0
-        for uid in users:
-            try: await bot.send_message(uid, msg.text); sent += 1
-            except: pass
-            await asyncio.sleep(0.05)
-        await db.db_clear_state(msg.from_user.id)
-        await msg.answer(f"✅ Yuborildi: {sent}", reply_markup=main_menu(msg.from_user.id))
+    if step == "bc_wait_content":
+        if not is_super(msg.from_user.id): return
+        photo_id = None; text = ""
+        if msg.photo: photo_id = msg.photo[-1].file_id; text = msg.caption or ""
+        elif msg.text: text = msg.text
+        else: return
+        await db.db_set_state(msg.from_user.id, "bc_wait_btn_text", 0, photo_id, text)
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⏭ Tugmasiz yuborish", callback_data="bc_skip_btn")]])
+        await msg.answer("2️⃣ Tugma qo'shmoqchimisiz? Tugma nomini yozing.\nYo'qsa 'Tugmasiz yuborish' tugmasini bosing:", reply_markup=kb)
+        return
+
+    if step == "bc_wait_btn_text":
+        if not is_super(msg.from_user.id): return
+        btn_text = msg.text.strip()
+        await db.db_set_state(msg.from_user.id, "bc_wait_btn_link", 0, st.get("photo_id"), st.get("text"), btn_text)
+        await msg.answer("3️⃣ Tugma ssilkasini yuboring (Masalan: https://t.me/...)")
+        return
+
+    if step == "bc_wait_btn_link":
+        if not is_super(msg.from_user.id): return
+        if not msg.text.startswith("http"): return await msg.answer("Link https:// bilan boshlanishi kerak!")
+        link = msg.text.strip()
+        await db.db_set_state(msg.from_user.id, "bc_preview", 0, st.get("photo_id"), st.get("text"), st.get("button_text"), link)
+        st = await db.db_get_state(msg.from_user.id)
+        await show_bc_preview(msg, bot, st)
+        return
