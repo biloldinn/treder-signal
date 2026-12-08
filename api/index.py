@@ -41,7 +41,7 @@ async def webhook(request: Request):
         err = traceback.format_exc()
         LAST_ERROR = err
         print("WEBHOOK ERROR:", err)
-        return Response(content="Error", status_code=500)
+        return {"status": "error_logged"}
 
 @app.get("/api/lasterror")
 async def get_last_error():

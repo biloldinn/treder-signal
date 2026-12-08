@@ -1,4 +1,5 @@
 import asyncio
+import html
 import logging
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.enums import ParseMode, ChatMemberStatus, ChatType
@@ -35,9 +36,10 @@ async def cmd_start(msg: Message):
     await db.db_add_user(msg.from_user.id, msg.from_user.username, msg.from_user.full_name)
     await db.db_clear_state(msg.from_user.id)
     
+    safe_name = html.escape(msg.from_user.full_name or "")
     if is_super(msg.from_user.id):
         await msg.answer(
-            f"👋 Salom, <b>{msg.from_user.full_name}</b>!\n\n"
+            f"👋 Salom, <b>{safe_name}</b>!\n\n"
             f"📌 <b>Yangi tartib bo'yicha qanday ishlaydi:</b>\n"
             f"1️⃣ Botni kanalga <b>admin</b> qiling\n"
             f"2️⃣ Kanal sozlamasidan qo'shilishni <b>'Zayavka orqali'</b> qilib qo'ying\n"
@@ -47,7 +49,7 @@ async def cmd_start(msg: Message):
             reply_markup=main_menu(msg.from_user.id)
         )
     else:
-        await msg.answer(f"👋 Assalomu alaykum, <b>{msg.from_user.full_name}</b>!\n\nKanalimizga qo'shilish uchun zayavka tashlaganingizda, biz sizga sovg'a (reklama) yuboramiz. Botni bloklamang!")
+        await msg.answer(f"👋 Assalomu alaykum, <b>{safe_name}</b>!\n\nKanalimizga qo'shilish uchun zayavka tashlaganingizda, biz sizga sovg'a (reklama) yuboramiz. Botni bloklamang!")
 
 @router.message(Command("id"))
 async def cmd_id(msg: Message):
@@ -84,8 +86,10 @@ async def send_ad(bot: Bot, user, chat):
     )
     if already_sent: return
 
-    mention = f'<a href="tg://user?id={user.id}">{user.full_name}</a>'
-    txt = ad["text"].replace("{name}", mention).replace("{channel}", f"<b>{chat.title}</b>")
+    safe_name = html.escape(user.full_name or "Foydalanuvchi")
+    safe_title = html.escape(chat.title or str(chat.id))
+    mention = f'<a href="tg://user?id={user.id}">{safe_name}</a>'
+    txt = ad["text"].replace("{name}", mention).replace("{channel}", f"<b>{safe_title}</b>")
     btn_text = ad["button_text"] or "🎁 Bonusni olish"
     caption = f"🎉 {mention}, tabriklaymiz!\n\n{txt}"
     
@@ -192,17 +196,21 @@ async def cb_manage_channel(cb: CallbackQuery):
         status = "✅ <b>Faol</b>" if ad["is_active"] else "⛔ <b>O'chirilgan</b>"
         has_photo = "🖼 Rasm bor" if ad["photo_id"] else "📝 Rasmsiz"
         sent = await db.db_stats_by_channel(ch_id)
+        safe_title = html.escape(ch['title'] or str(ch_id))
+        safe_preview = html.escape((ad['text'] or '')[:120])
+        safe_btn = html.escape(ad['button_text'] or '')
         text = (
-            f"📡 <b>{ch['title']}</b>\n"
+            f"📡 <b>{safe_title}</b>\n"
             f"🤖 Avto-qabul: {auto_appr}\n"
             f"📋 <b>Reklama:</b>\n"
             f"📌 {status} | {has_photo}\n"
-            f"📝 <i>{ad['text'][:120]}...</i>\n"
-            f"🔘 Tugma: <b>{ad['button_text']}</b>\n"
+            f"📝 <i>{safe_preview}...</i>\n"
+            f"🔘 Tugma: <b>{safe_btn}</b>\n"
             f"📨 Yuborilgan: {sent} ta"
         )
     else:
-        text = f"📡 <b>{ch['title']}</b>\n🤖 Avto-qabul: {auto_appr}\n\n⚠️ <i>Reklama hali sozlanmagan.</i>"
+        safe_title = html.escape(ch['title'] or str(ch_id))
+        text = f"📡 <b>{safe_title}</b>\n🤖 Avto-qabul: {auto_appr}\n\n⚠️ <i>Reklama hali sozlanmagan.</i>"
 
     await cb.message.edit_text(text, reply_markup=await channel_manage_kb(ch_id))
     await cb.answer()
@@ -234,8 +242,10 @@ async def cb_preview(cb: CallbackQuery, bot: Bot):
     ch = await db.db_get_channel(ch_id)
     if not ad: return await cb.answer("Xato", show_alert=True)
     
-    mention = f'<a href="tg://user?id={cb.from_user.id}">{cb.from_user.full_name}</a>'
-    txt = ad["text"].replace("{name}", mention).replace("{channel}", f"<b>{ch['title']}</b>")
+    safe_name = html.escape(cb.from_user.full_name or "Foydalanuvchi")
+    safe_title = html.escape(ch['title'] or str(ch_id))
+    mention = f'<a href="tg://user?id={cb.from_user.id}">{safe_name}</a>'
+    txt = ad["text"].replace("{name}", mention).replace("{channel}", f"<b>{safe_title}</b>")
     caption = f"🎉 {mention}, tabriklaymiz!\n\n{txt}"
     
     keyboard = [[InlineKeyboardButton(text=ad["button_text"], url=ad["link"])]]
@@ -266,6 +276,7 @@ async def cb_delete_yes(cb: CallbackQuery):
 @router.callback_query(F.data.startswith("edit_"))
 async def cb_edit_ad(cb: CallbackQuery):
     ch_id = int(cb.data.split("_", 1)[1])
+    await db.db_clear_state(cb.from_user.id)
     await db.db_set_state(cb.from_user.id, "wait_photo_text", ch_id)
     await cb.message.edit_text("1️⃣ Rasm va matn yuboring (caption)", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Bekor qilish", callback_data=f"manage_{ch_id}")]]))
     await cb.answer()
@@ -299,6 +310,7 @@ async def cb_super(cb: CallbackQuery):
 @router.callback_query(F.data == "broadcast")
 async def cb_broadcast(cb: CallbackQuery):
     if not is_super(cb.from_user.id): return await cb.answer("⛔", show_alert=True)
+    await db.db_clear_state(cb.from_user.id)
     await db.db_set_state(cb.from_user.id, "bc_wait_content", 0)
     await cb.message.edit_text(
         "📣 <b>Hammaga xabar yuborish</b>\n\n"
@@ -320,6 +332,10 @@ async def cb_bc_confirm(cb: CallbackQuery, bot: Bot):
     st = await db.db_get_state(cb.from_user.id)
     if not st or st.get("step") != "bc_preview": return await cb.answer("Eskirgan", show_alert=True)
     await db.db_clear_state(cb.from_user.id)
+    try:
+        await cb.answer("📤 Yuborish boshlandi...")
+    except Exception:
+        pass
     
     users = await db.db_all_users()
     sent = 0
@@ -331,22 +347,31 @@ async def cb_bc_confirm(cb: CallbackQuery, bot: Bot):
     kb = None
     if btn_text and link:
         kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=btn_text, url=link)]])
-    
-    for uid in users:
+
+    async def send_one(uid):
         try:
             if photo_id:
                 await bot.send_photo(uid, photo_id, caption=text, parse_mode=ParseMode.HTML, reply_markup=kb)
             else:
                 await bot.send_message(uid, text, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=False)
-            sent += 1
-        except: pass
-        await asyncio.sleep(0.05)
+            return 1
+        except Exception:
+            return 0
+
+    batch_size = 15
+    for i in range(0, len(users), batch_size):
+        batch = users[i:i + batch_size]
+        results = await asyncio.gather(*(send_one(uid) for uid in batch))
+        sent += sum(results)
+        if i + batch_size < len(users):
+            await asyncio.sleep(0.6)
     
-    await cb.message.edit_text(
-        f"✅ <b>Yuborildi!</b>\n\n📨 Jami: <b>{sent}</b> / {len(users)} ta foydalanuvchiga",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🏠 Bosh menyu", callback_data="back")]])
-    )
-    await cb.answer()
+    done_text = f"✅ <b>Yuborildi!</b>\n\n📨 Jami: <b>{sent}</b> / {len(users)} ta foydalanuvchiga"
+    done_kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🏠 Bosh menyu", callback_data="back")]])
+    try:
+        await cb.message.edit_text(done_text, reply_markup=done_kb)
+    except Exception:
+        await cb.message.answer(done_text, reply_markup=done_kb)
 
 @router.callback_query(F.data == "bc_cancel")
 async def cb_bc_cancel(cb: CallbackQuery):
@@ -373,10 +398,16 @@ async def show_bc_preview(msg_or_cb, bot: Bot, st: dict):
     reply = msg_or_cb.message if is_cb else msg_or_cb
     
     await reply.answer("👁 <b>Xabar ko'rinishi:</b>")
-    if photo_id:
-        await reply.answer_photo(photo_id, caption=text, parse_mode=ParseMode.HTML, reply_markup=preview_kb)
-    else:
-        await reply.answer(text, parse_mode=ParseMode.HTML, reply_markup=preview_kb, disable_web_page_preview=False)
+    try:
+        if photo_id:
+            await reply.answer_photo(photo_id, caption=text, parse_mode=ParseMode.HTML, reply_markup=preview_kb)
+        else:
+            await reply.answer(text, parse_mode=ParseMode.HTML, reply_markup=preview_kb, disable_web_page_preview=False)
+    except Exception as e:
+        await db.db_clear_state(msg_or_cb.from_user.id)
+        await reply.answer(f"❌ Xabar formatida xatolik (HTML yoki link noto'g'ri): <code>{html.escape(str(e))}</code>", reply_markup=back_kb())
+        if is_cb: await msg_or_cb.answer()
+        return
     await reply.answer("Tasdiqlaysizmi? Barcha foydalanuvchilarga yuboriladi.", reply_markup=confirm_kb)
     if is_cb: await msg_or_cb.answer()
 
@@ -404,8 +435,10 @@ async def show_preview_and_confirm(msg_or_cb, bot: Bot, st: dict):
     uid = msg_or_cb.from_user.id
     fname = msg_or_cb.from_user.full_name
     
-    mention = f'<a href="tg://user?id={uid}">{fname}</a>'
-    txt = st["text"].replace("{name}", mention).replace("{channel}", f"<b>{title}</b>")
+    safe_name = html.escape(fname or "Foydalanuvchi")
+    safe_title = html.escape(title or str(ch_id))
+    mention = f'<a href="tg://user?id={uid}">{safe_name}</a>'
+    txt = st["text"].replace("{name}", mention).replace("{channel}", f"<b>{safe_title}</b>")
     caption = f"🎉 {mention}, tabriklaymiz!\n\n{txt}"
     
     keyboard = [[InlineKeyboardButton(text=st["button_text"], url=st["link"])]]
